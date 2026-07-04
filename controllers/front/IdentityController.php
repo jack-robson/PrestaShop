@@ -36,6 +36,28 @@ class IdentityControllerCore extends FrontController
 
     public $passwordRequired = true;
 
+    public function setMedia()
+    {
+        parent::setMedia();
+
+        if (!$this->isModernEmailUpdateMode()) {
+            return;
+        }
+
+        $this->registerStylesheet('modern-email-update-island', '/modern/assets/modern-email-update.css', [
+            'media' => 'all',
+            'priority' => 200,
+            'server' => 'remote',
+            'needRtl' => false,
+        ]);
+        $this->registerJavascript('modern-email-update-island', '/modern/assets/modern-email-update.js', [
+            'position' => 'bottom',
+            'priority' => 200,
+            'server' => 'remote',
+            'attributes' => 'type="module"',
+        ]);
+    }
+
     /**
      * Assign template vars related to page content.
      *
@@ -70,6 +92,7 @@ class IdentityControllerCore extends FrontController
 
         $this->context->smarty->assign([
             'customer_form' => $customer_form->getProxy(),
+            'modern_email_update_mode' => $this->isModernEmailUpdateMode(),
         ]);
 
         if ($should_redirect) {
@@ -92,5 +115,10 @@ class IdentityControllerCore extends FrontController
         ];
 
         return $breadcrumb;
+    }
+
+    private function isModernEmailUpdateMode(): bool
+    {
+        return getenv('CUSTOMER_EMAIL_UPDATE_MODE') === 'modern';
     }
 }
