@@ -136,7 +136,7 @@ final class ModernIdentityEmailBridge
         if ($status === 422 && $errorCode === 'INVALID_EMAIL') {
             return $this->validationError(
                 'email',
-                (string) $body['error']['message'],
+                'Invalid format.',
                 'identity.bridge.invalid_email'
             );
         }
