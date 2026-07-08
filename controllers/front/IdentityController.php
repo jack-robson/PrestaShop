@@ -24,6 +24,7 @@
  * @license   https://opensource.org/licenses/OSL-3.0 Open Software License (OSL 3.0)
  */
 require_once dirname(__DIR__, 2) . '/classes/EmailIdentityRequestClassifier.php';
+require_once dirname(__DIR__, 2) . '/classes/ModernIdentityEmailBridge.php';
 
 class IdentityControllerCore extends FrontController
 {
@@ -80,17 +81,22 @@ class IdentityControllerCore extends FrontController
 
         if (Tools::isSubmit('submitCreate')) {
             $submittedValues = Tools::getAllValues();
-            $identityRoute = $this->classifyEmailIdentitySubmit($submittedValues);
+            $submittedPayload = $_POST;
+            $customer_form->fillWith($submittedValues);
+
+            $identityRoute = $this->classifyEmailIdentitySubmit($submittedPayload);
+            $handledByModern = false;
             if ($identityRoute['route'] === 'modern') {
-                // Step 12.8 wires the bridge. Until then, keep the legacy handler as the execution path.
+                $handledByModern = $this->handleModernIdentitySubmit($submittedPayload, $customer_form, $should_redirect);
             }
 
-            $customer_form->fillWith($submittedValues);
-            if ($customer_form->submit()) {
-                $this->success[] = $this->trans('Information successfully updated.', [], 'Shop.Notifications.Success');
-                $should_redirect = true;
-            } else {
-                $this->errors[] = $this->trans('Could not update your information, please check your data.', [], 'Shop.Notifications.Error');
+            if (!$handledByModern) {
+                if ($customer_form->submit()) {
+                    $this->success[] = $this->trans('Information successfully updated.', [], 'Shop.Notifications.Success');
+                    $should_redirect = true;
+                } else {
+                    $this->errors[] = $this->trans('Could not update your information, please check your data.', [], 'Shop.Notifications.Error');
+                }
             }
         } else {
             $customer_form->fillFromCustomer(
@@ -130,6 +136,73 @@ class IdentityControllerCore extends FrontController
         return getenv('CUSTOMER_EMAIL_UPDATE_MODE') === 'modern';
     }
 
+    private function handleModernIdentitySubmit(array $payload, CustomerForm $customer_form, bool &$should_redirect): bool
+    {
+        $bridge = new ModernIdentityEmailBridge();
+        $result = $bridge->submit($payload);
+
+        if (($result['action'] ?? null) === 'legacy-fallback') {
+            return false;
+        }
+
+        if (($result['action'] ?? null) === 'prestashop-success') {
+            if (!empty($result['refreshCustomer'])) {
+                $this->refreshCustomerContext();
+            }
+
+            $this->success[] = $this->translateBridgeSuccess((string) $result['success']);
+            $should_redirect = true;
+
+            return true;
+        }
+
+        foreach (($result['pageErrors'] ?? []) as $message) {
+            $this->errors[] = $this->translateBridgePageError((string) $message);
+        }
+
+        foreach (($result['fieldErrors'] ?? []) as $fieldName => $messages) {
+            $field = $customer_form->getField($fieldName);
+            foreach ($messages as $message) {
+                if ($field) {
+                    $field->addError((string) $message);
+                } else {
+                    $this->errors[] = (string) $message;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private function refreshCustomerContext(): void
+    {
+        $customer = new Customer((int) $this->context->customer->id);
+        if (!Validate::isLoadedObject($customer)) {
+            return;
+        }
+
+        $this->context->updateCustomer($customer);
+        $this->context->cart->update();
+    }
+
+    private function translateBridgeSuccess(string $message): string
+    {
+        if ($message === ModernIdentityEmailBridge::SUCCESS_MESSAGE) {
+            return $this->trans('Information successfully updated.', [], 'Shop.Notifications.Success');
+        }
+
+        return $message;
+    }
+
+    private function translateBridgePageError(string $message): string
+    {
+        if ($message === ModernIdentityEmailBridge::GENERIC_PAGE_ERROR) {
+            return $this->trans('Could not update your information, please check your data.', [], 'Shop.Notifications.Error');
+        }
+
+        return $message;
+    }
+
     private function classifyEmailIdentitySubmit(array $payload): array
     {
         $customer = $this->context->customer;
@@ -143,16 +216,15 @@ class IdentityControllerCore extends FrontController
                 'email' => $customer->email,
             ] : null,
             'payload' => $payload,
-            'currentFields' => $this->getCurrentIdentityComparableFields(),
+            'currentFields' => $this->getCurrentIdentityComparableFields($payload),
             'acknowledgementFields' => ['psgdpr', 'customer_privacy'],
         ]);
     }
 
-    private function getCurrentIdentityComparableFields(): array
+    private function getCurrentIdentityComparableFields(array $payload): array
     {
         $customer = $this->context->customer;
-
-        return [
+        $availableFields = [
             'firstname' => $customer->firstname,
             'lastname' => $customer->lastname,
             'birthday' => $this->getCurrentBirthdayFormValue(),
@@ -160,8 +232,16 @@ class IdentityControllerCore extends FrontController
             'company' => $customer->company,
             'siret' => $customer->siret,
             'optin' => $this->getCheckboxFormValue($customer->optin),
-            'newsletter' => $this->getCheckboxFormValue($customer->newsletter),
         ];
+
+        $currentFields = [];
+        foreach ($availableFields as $field => $value) {
+            if (array_key_exists($field, $payload) || $field === 'optin') {
+                $currentFields[$field] = $value;
+            }
+        }
+
+        return $currentFields;
     }
 
     private function getCurrentBirthdayFormValue(): string
