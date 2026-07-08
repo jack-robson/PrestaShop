@@ -118,9 +118,13 @@ final class ModernIdentityEmailBridge
         }
 
         if ($status === 400 && $errorCode === 'INVALID_CURRENT_PASSWORD') {
-            return $this->validationError(
-                'password',
-                (string) $body['error']['message'],
+            $message = (string) $body['error']['message'];
+
+            return $this->validationErrors(
+                [
+                    'email' => [$message],
+                    'password' => [$message],
+                ],
                 'identity.bridge.invalid_current_password'
             );
         }
@@ -211,15 +215,23 @@ final class ModernIdentityEmailBridge
 
     private function validationError(string $field, string $message, string $logName): array
     {
+        return $this->validationErrors(
+            [
+                $field => [$message],
+            ],
+            $logName
+        );
+    }
+
+    private function validationErrors(array $fieldErrors, string $logName): array
+    {
         return [
             'action' => 'prestashop-validation-error',
             'replayLegacy' => false,
             'refreshCustomer' => false,
             'preserveSubmittedForm' => true,
             'pageErrors' => [self::GENERIC_PAGE_ERROR],
-            'fieldErrors' => [
-                $field => [$message],
-            ],
+            'fieldErrors' => $fieldErrors,
             'success' => null,
             'logName' => $logName,
         ];
