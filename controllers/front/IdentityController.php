@@ -23,6 +23,8 @@
  * @copyright Since 2007 PrestaShop SA and Contributors
  * @license   https://opensource.org/licenses/OSL-3.0 Open Software License (OSL 3.0)
  */
+require_once dirname(__DIR__, 2) . '/classes/EmailIdentityRequestClassifier.php';
+
 class IdentityControllerCore extends FrontController
 {
     /** @var bool */
@@ -77,7 +79,13 @@ class IdentityControllerCore extends FrontController
             ->setPartnerOptinRequired($customer->isFieldRequired('optin'));
 
         if (Tools::isSubmit('submitCreate')) {
-            $customer_form->fillWith(Tools::getAllValues());
+            $submittedValues = Tools::getAllValues();
+            $identityRoute = $this->classifyEmailIdentitySubmit($submittedValues);
+            if ($identityRoute['route'] === 'modern') {
+                // Step 12.8 wires the bridge. Until then, keep the legacy handler as the execution path.
+            }
+
+            $customer_form->fillWith($submittedValues);
             if ($customer_form->submit()) {
                 $this->success[] = $this->trans('Information successfully updated.', [], 'Shop.Notifications.Success');
                 $should_redirect = true;
@@ -120,5 +128,54 @@ class IdentityControllerCore extends FrontController
     private function isModernEmailUpdateMode(): bool
     {
         return getenv('CUSTOMER_EMAIL_UPDATE_MODE') === 'modern';
+    }
+
+    private function classifyEmailIdentitySubmit(array $payload): array
+    {
+        $customer = $this->context->customer;
+        $classifier = new EmailIdentityRequestClassifier();
+
+        return $classifier->classify([
+            'method' => $_SERVER['REQUEST_METHOD'] ?? 'GET',
+            'path' => '/identity',
+            'mode' => $this->isModernEmailUpdateMode() ? 'modern' : 'legacy',
+            'customer' => $customer && (int) $customer->id > 0 ? [
+                'email' => $customer->email,
+            ] : null,
+            'payload' => $payload,
+            'currentFields' => $this->getCurrentIdentityComparableFields(),
+            'acknowledgementFields' => ['psgdpr', 'customer_privacy'],
+        ]);
+    }
+
+    private function getCurrentIdentityComparableFields(): array
+    {
+        $customer = $this->context->customer;
+
+        return [
+            'firstname' => $customer->firstname,
+            'lastname' => $customer->lastname,
+            'birthday' => $this->getCurrentBirthdayFormValue(),
+            'id_gender' => (int) $customer->id_gender > 0 ? (string) (int) $customer->id_gender : '',
+            'company' => $customer->company,
+            'siret' => $customer->siret,
+            'optin' => $this->getCheckboxFormValue($customer->optin),
+            'newsletter' => $this->getCheckboxFormValue($customer->newsletter),
+        ];
+    }
+
+    private function getCurrentBirthdayFormValue(): string
+    {
+        $birthday = $this->context->customer->birthday;
+        if (!$birthday || $birthday === '0000-00-00') {
+            return '';
+        }
+
+        return Tools::displayDate($birthday);
+    }
+
+    private function getCheckboxFormValue($value): string
+    {
+        return $value ? '1' : '';
     }
 }
