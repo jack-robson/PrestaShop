@@ -84,10 +84,19 @@ class IdentityControllerCore extends FrontController
             $submittedPayload = $_POST;
             $customer_form->fillWith($submittedValues);
 
+            $correlationId = $this->generateCorrelationId();
             $identityRoute = $this->classifyEmailIdentitySubmit($submittedPayload);
+            $this->logIdentityOutcome($identityRoute['logName'], $correlationId, [
+                'route' => $identityRoute['route'],
+            ]);
             $handledByModern = false;
             if ($identityRoute['route'] === 'modern') {
-                $handledByModern = $this->handleModernIdentitySubmit($submittedPayload, $customer_form, $should_redirect);
+                $handledByModern = $this->handleModernIdentitySubmit(
+                    $submittedPayload,
+                    $correlationId,
+                    $customer_form,
+                    $should_redirect
+                );
             }
 
             if (!$handledByModern) {
@@ -136,10 +145,18 @@ class IdentityControllerCore extends FrontController
         return getenv('CUSTOMER_EMAIL_UPDATE_MODE') === 'modern';
     }
 
-    private function handleModernIdentitySubmit(array $payload, CustomerForm $customer_form, bool &$should_redirect): bool
+    private function handleModernIdentitySubmit(
+        array $payload,
+        string $correlationId,
+        CustomerForm $customer_form,
+        bool &$should_redirect
+    ): bool
     {
         $bridge = new ModernIdentityEmailBridge();
-        $result = $bridge->submit($payload);
+        $result = $bridge->submit($payload, $correlationId);
+        $this->logIdentityOutcome($result['logName'], $correlationId, [
+            'action' => $result['action'],
+        ]);
 
         if (($result['action'] ?? null) === 'legacy-fallback') {
             return false;
@@ -257,5 +274,36 @@ class IdentityControllerCore extends FrontController
     private function getCheckboxFormValue($value): string
     {
         return $value ? '1' : '';
+    }
+
+    private function generateCorrelationId(): string
+    {
+        $bytes = random_bytes(16);
+        $bytes[6] = chr((ord($bytes[6]) & 0x0f) | 0x40);
+        $bytes[8] = chr((ord($bytes[8]) & 0x3f) | 0x80);
+        $hex = bin2hex($bytes);
+
+        return sprintf(
+            '%s-%s-%s-%s-%s',
+            substr($hex, 0, 8),
+            substr($hex, 8, 4),
+            substr($hex, 12, 4),
+            substr($hex, 16, 4),
+            substr($hex, 20)
+        );
+    }
+
+    private function logIdentityOutcome(string $event, string $correlationId, array $fields): void
+    {
+        $parts = [
+            'event=' . $event,
+            'correlation_id=' . $correlationId,
+        ];
+
+        foreach ($fields as $name => $value) {
+            $parts[] = $name . '=' . $value;
+        }
+
+        PrestaShopLogger::addLog(implode(' ', $parts), 1, null, 'Customer', null, true);
     }
 }

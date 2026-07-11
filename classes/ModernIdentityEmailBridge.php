@@ -39,7 +39,7 @@ final class ModernIdentityEmailBridge
         $this->baseUrl = rtrim($configuredUrl ?: self::DEFAULT_BASE_URL, '/');
     }
 
-    public function submit(array $payload): array
+    public function submit(array $payload, string $correlationId): array
     {
         if ($this->baseUrl === '') {
             return $this->mapFailure([
@@ -67,11 +67,21 @@ final class ModernIdentityEmailBridge
         $curl = curl_init($this->baseUrl . '/v2/me/email');
         curl_setopt($curl, CURLOPT_CUSTOMREQUEST, 'PATCH');
         curl_setopt($curl, CURLOPT_POSTFIELDS, $requestBody);
-        curl_setopt($curl, CURLOPT_HTTPHEADER, $this->buildHeaders($requestBody));
+        curl_setopt($curl, CURLOPT_HTTPHEADER, $this->buildHeaders($requestBody, $correlationId));
         curl_setopt($curl, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($curl, CURLOPT_HEADER, false);
         curl_setopt($curl, CURLOPT_CONNECTTIMEOUT, 2);
         curl_setopt($curl, CURLOPT_TIMEOUT, 5);
+
+        $responseCorrelationId = null;
+        curl_setopt($curl, CURLOPT_HEADERFUNCTION, function ($curlHandle, string $header) use (&$responseCorrelationId): int {
+            $parts = explode(':', $header, 2);
+            if (count($parts) === 2 && strtolower(trim($parts[0])) === 'x-correlation-id') {
+                $responseCorrelationId = trim($parts[1]);
+            }
+
+            return strlen($header);
+        });
 
         $responseBody = curl_exec($curl);
         $status = (int) curl_getinfo($curl, CURLINFO_HTTP_CODE);
@@ -95,6 +105,19 @@ final class ModernIdentityEmailBridge
         $body = json_decode((string) $responseBody, true);
         if (!is_array($body)) {
             $body = [];
+        }
+
+        return $this->mapCorrelatedResponse($status, $body, $correlationId, $responseCorrelationId);
+    }
+
+    public function mapCorrelatedResponse(
+        int $status,
+        array $body,
+        string $expectedCorrelationId,
+        ?string $responseCorrelationId
+    ): array {
+        if ($responseCorrelationId !== $expectedCorrelationId) {
+            return $this->controlledError('identity.bridge.correlation_mismatch');
         }
 
         return $this->mapResponse($status, $body);
@@ -172,7 +195,7 @@ final class ModernIdentityEmailBridge
         return $this->controlledError('identity.bridge.unexpected_pre_acceptance_failure');
     }
 
-    private function buildHeaders(string $requestBody): array
+    private function buildHeaders(string $requestBody, string $correlationId): array
     {
         $host = $this->getOriginalHost();
 
@@ -184,6 +207,7 @@ final class ModernIdentityEmailBridge
             'Host: ' . $host,
             'X-Forwarded-Host: ' . $host,
             'X-Forwarded-Proto: ' . $this->getOriginalScheme(),
+            'X-Correlation-ID: ' . $correlationId,
         ];
     }
 
